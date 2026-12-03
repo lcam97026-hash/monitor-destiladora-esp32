@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Destiladora & Red 3x ESP32 — Monitoreo MQTT</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 20px; }
+    .container { max-width: 1000px; margin: 0 auto; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; padding: 18px 22px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; margin-bottom: 18px;
+    }
+    h1 { font-size: 1.25rem; }
+    .sub { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
+    .badge {
+      padding: 6px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
+      background: rgba(239,68,68,0.15); color: var(--danger); border: 1px solid rgba(239,68,68,0.4);
+    }
+    .badge.ok {
+      background: rgba(34,197,94,0.15); color: var(--ok); border-color: rgba(34,197,94,0.4);
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px;
+    }
+    .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
+    .val { font-size: 1.9rem; font-weight: 700; margin-top: 8px; color: var(--accent); }
+    .val.alert { color: var(--danger); }
+    .status-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+    .pill {
+      padding: 8px 14px; border-radius: 10px; font-size: 0.85rem; font-weight: 600;
+      background: #0f172a; border: 1px solid var(--border); color: var(--muted);
+    }
+    .pill.on { background: rgba(34,197,94,0.15); border-color: rgba(34,197,94,0.4); color: var(--ok); }
+    .pill.alarm-on { background: rgba(239,68,68,0.15); border-color: rgba(239,68,68,0.4); color: var(--danger); }
+    .meta-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; font-size: 0.88rem; }
+    .meta-item { background: #0f172a; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); }
+    .log {
+      background: #090d16; border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px; height: 150px; overflow-y: auto; font-family: monospace; font-size: 0.8rem; color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Estación Destiladora (Cliente: Mar_11)</h1>
+        <div class="sub">Broker: broker.hivemq.com · Modo solo monitoreo en tiempo real</div>
+      </div>
+      <div id="connBadge" class="badge">Desconectado</div>
+    </header>
+
+    <section class="grid">
+      <div class="card">
+        <div class="label">Temperatura</div>
+        <div id="tempVal" class="val">-- °C</div>
+        <div id="statsVal" class="sub">Máx: -- · Mín: -- · Muestras: 0</div>
+      </div>
+      <div class="card">
+        <div class="label">Presión Barométrica</div>
+        <div id="presVal" class="val">-- hPa</div>
+        <div id="humVal" class="sub">Humedad: --</div>
+      </div>
+      <div class="card">
+        <div class="label">Estado de Alarma</div>
+        <div id="alarmVal" class="val">OFF</div>
+        <div id="respVal" class="sub">Respuesta: --</div>
+      </div>
+    </section>
+
+    <section class="card" style="margin-bottom: 18px;">
+      <div class="label">Indicadores </div>
+      <div class="status-row">
+        <div id="led1Pill" class="pill">LED 1: OFF</div>
+        <div id="led2Pill" class="pill">LED 2: OFF</div>
+        <div id="alarmPill" class="pill">Alarma: OFF</div>
+      </div>
+    </section>
+
+    <section class="card" style="margin-bottom: 18px;">
+      <div class="label" style="margin-bottom: 10px;">Telemetría de Red y Nodos</div>
+      <div class="meta-list">
+        <div class="meta-item"><strong>Estado:</strong> <span id="statusVal">--</span></div>
+        <div class="meta-item"><strong>IP ESP32:</strong> <span id="ipVal">--</span></div>
+        <div class="meta-item"><strong>Uptime:</strong> <span id="uptimeVal">-- s</span></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="label" style="margin-bottom: 8px;">Registro de Eventos MQTT</div>
+      <div id="logBox" class="log"></div>
+    </section>
+  </div>
+
+  <script>
+    const client = mqtt.connect("wss://broker.hivemq.com:8884/mqtt", {
+      clientId: "web_mon_Mar_11_" + Math.random().toString(16).slice(2, 7)
+    });
+
+    const topics = [
+      "mar11/estacion/temperatura",
+      "mar11/estacion/humedad",
+      "mar11/estacion/presion",
+      "mar11/estacion/led1",
+      "mar11/estacion/led2",
+      "mar11/estacion/alarma",
+      "mar11/estacion/estadisticas",
+      "mar11/estacion/uptime",
+      "mar11/estacion/ip",
+      "mar11/estacion/estado",
+      "mar11/estacion/respuesta"
+    ];
+
+    function addLog(text) {
+      const box = document.getElementById("logBox");
+      const now = new Date().toLocaleTimeString();
+      box.innerHTML += `<div>[${now}] ${text}</div>`;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function isTruthy(val) {
+      return ["ON", "1", "TRUE"].includes(val.toUpperCase());
+    }
+
+    client.on("connect", () => {
+      const badge = document.getElementById("connBadge");
+      badge.textContent = "Conectado MQTT";
+      badge.classList.add("ok");
+      topics.forEach(t => client.subscribe(t));
+      addLog("Conectado a broker.hivemq.com en modo solo monitoreo.");
+    });
+
+    client.on("offline", () => {
+      const badge = document.getElementById("connBadge");
+      badge.textContent = "Desconectado";
+      badge.classList.remove("ok");
+    });
+
+    client.on("message", (topic, message) => {
+      const val = message.toString().trim();
+      addLog(`SUB ${topic}: ${val}`);
+
+      if (topic === "mar11/estacion/temperatura") {
+        document.getElementById("tempVal").textContent = `${val} °C`;
+      } else if (topic === "mar11/estacion/presion") {
+        document.getElementById("presVal").textContent = `${val} hPa`;
+      } else if (topic === "mar11/estacion/humedad") {
+        document.getElementById("humVal").textContent = `Humedad: ${val}`;
+      } else if (topic === "mar11/estacion/led1") {
+        const on = isTruthy(val);
+        const pill = document.getElementById("led1Pill");
+        pill.textContent = `LED 1: ${on ? "ON" : "OFF"}`;
+        pill.classList.toggle("on", on);
+      } else if (topic === "mar11/estacion/led2") {
+        const on = isTruthy(val);
+        const pill = document.getElementById("led2Pill");
+        pill.textContent = `LED 2: ${on ? "ON" : "OFF"}`;
+        pill.classList.toggle("on", on);
+      } else if (topic === "mar11/estacion/alarma") {
+        const on = isTruthy(val);
+        const valEl = document.getElementById("alarmVal");
+        const pillEl = document.getElementById("alarmPill");
+        valEl.textContent = on ? "ON" : "OFF";
+        valEl.classList.toggle("alert", on);
+        pillEl.textContent = `Alarma: ${on ? "ON" : "OFF"}`;
+        pillEl.classList.toggle("alarm-on", on);
+      } else if (topic === "mar11/estacion/estadisticas") {
+        try {
+          const s = JSON.parse(val);
+          document.getElementById("statsVal").textContent =
+            `Máx: ${s.t_max ?? "--"}°C · Mín: ${s.t_min ?? "--"}°C · Muestras: ${s.muestras ?? 0}`;
+        } catch (_) {}
+      } else if (topic === "mar11/estacion/uptime") {
+        document.getElementById("uptimeVal").textContent = `${val} s`;
+      } else if (topic === "mar11/estacion/ip") {
+        document.getElementById("ipVal").textContent = val;
+      } else if (topic === "mar11/estacion/estado") {
+        document.getElementById("statusVal").textContent = val;
+      } else if (topic === "mar11/estacion/respuesta") {
+        document.getElementById("respVal").textContent = `Respuesta: ${val}`;
+      }
+    });
+  </script>
+</body>
+</html>
